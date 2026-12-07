@@ -1,0 +1,12 @@
+{
+  "name": "chesshub",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A tiny dependency-free chess app: legal move generation, perft-tested, with a small alpha-beta engine.",
+  "license": "MIT",
+  "scripts": {
+    "start": "npx --yes serve .",
+    "test": "node --test"
+  }
+}

@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ChessHub — play chess in the browser</title>
+<meta name="description" content="A tiny dependency-free chess app with legal move generation, perft-tested rules and a small alpha-beta engine." />
+<style>
+  :root {
+    --bg: #11131a;
+    --panel: #1a1d26;
+    --line: #2a2f3d;
+    --text: #e8eaf0;
+    --muted: #9aa3b8;
+    --accent: #6ee7a8;
+    --light: #e9e2d0;
+    --dark: #6b7a8f;
+    --select: #f3c969;
+    --last: #8fb8ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(120% 120% at 50% 0%, #1b1f2b 0%, var(--bg) 60%);
+    color: var(--text);
+    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: grid;
+    place-items: center;
+    padding: 24px 16px 40px;
+  }
+  .app { width: min(980px, 100%); }
+  header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 18px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: 0.2px; }
+  h1 span { color: var(--accent); }
+  header p { margin: 0; color: var(--muted); font-size: 13px; }
+  .layout { display: grid; grid-template-columns: minmax(280px, 560px) minmax(220px, 1fr); gap: 22px; align-items: start; }
+  @media (max-width: 780px) { .layout { grid-template-columns: 1fr; } }
+
+  .board-wrap { position: relative; }
+  .board {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: 0 18px 40px rgba(0,0,0,0.45);
+    user-select: none;
+    aspect-ratio: 1;
+  }
+  .sq {
+    position: relative;
+    display: grid;
+    place-items: center;
+    font-size: clamp(22px, 5.2vw, 46px);
+    line-height: 1;
+    cursor: pointer;
+  }
+  .sq.light { background: var(--light); }
+  .sq.dark { background: var(--dark); }
+  .sq.last::after {
+    content: ""; position: absolute; inset: 0;
+    background: var(--last); opacity: 0.22;
+  }
+  .sq.sel::after {
+    content: ""; position: absolute; inset: 0;
+    background: var(--select); opacity: 0.42;
+  }
+  .sq .dot {
+    position: absolute; width: 26%; height: 26%; border-radius: 50%;
+    background: rgba(20,24,32,0.35); pointer-events: none;
+  }
+  .sq .ring {
+    position: absolute; inset: 6%; border-radius: 50%;
+    box-shadow: inset 0 0 0 4px rgba(20,24,32,0.3); pointer-events: none;
+  }
+  .piece { position: relative; z-index: 2; pointer-events: none; }
+  .piece.w { color: #fffdf7; text-shadow: 0 1px 0 #6b6b6b, 0 0 2px #2b2b2b, 0 2px 3px rgba(0,0,0,0.45); }
+  .piece.b { color: #15171d; text-shadow: 0 1px 0 rgba(255,255,255,0.35); }
+  .coord { position: absolute; font-size: 10px; font-weight: 600; opacity: 0.55; z-index: 3; pointer-events: none; }
+  .coord.file { right: 3px; bottom: 1px; }
+  .coord.rank { left: 3px; top: 1px; }
+
+  .side { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .status { font-weight: 600; margin-bottom: 4px; }
+  .status.check { color: var(--select); }
+  .hint { color: var(--muted); font-size: 12.5px; min-height: 18px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  button, select {
+    font: inherit; font-size: 13px; color: var(--text);
+    background: #232837; border: 1px solid var(--line);
+    padding: 7px 11px; border-radius: 7px; cursor: pointer;
+  }
+  button:hover, select:hover { border-color: #3a4356; background: #2a3042; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  .moves { margin-top: 14px; max-height: 260px; overflow: auto; font-variant-numeric: tabular-nums; }
+  .moves table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  .moves td { padding: 3px 6px; }
+  .moves td.n { color: var(--muted); width: 2.5em; text-align: right; }
+  .moves tr:nth-child(odd) { background: rgba(255,255,255,0.02); }
+  .panel-title { font-size: 11px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
+
+  .promo {
+    position: absolute; inset: 0; display: none; place-items: center;
+    background: rgba(8,10,14,0.55); backdrop-filter: blur(2px); z-index: 10; border-radius: 10px;
+  }
+  .promo.open { display: grid; }
+  .promo .box { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 10px; }
+  .promo .opts { display: flex; gap: 8px; }
+  .promo button { font-size: 28px; line-height: 1; padding: 6px 10px; }
+  footer { margin-top: 18px; color: var(--muted); font-size: 12px; }
+  footer a { color: var(--accent); text-decoration: none; }
+</style>
+</head>
+<body>
+<main class="app">
+  <header>
+    <h1>Chess<span>Hub</span></h1>
+    <p>Dependency-free chess, perft-tested rules, small alpha-beta engine.</p>
+  </header>
+
+  <div class="layout">
+    <div class="board-wrap">
+      <div id="board" class="board" aria-label="Chess board"></div>
+      <div id="promo" class="promo" role="dialog" aria-modal="true" aria-label="Choose promotion piece">
+        <div class="box">
+          <div class="panel-title" style="margin:0">Promote to</div>
+          <div class="opts" id="promo-opts"></div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="side">
+      <div id="status" class="status">White to move</div>
+      <div id="hint" class="hint">Click a piece, then a highlighted square.</div>
+
+      <div class="row">
+        <button id="new">New game</button>
+        <button id="undo">Undo</button>
+        <button id="flip">Flip</button>
+        <select id="level" aria-label="Engine strength">
+          <option value="1">Engine: easy</option>
+          <option value="2" selected>Engine: normal</option>
+          <option value="3">Engine: hard</option>
+        </select>
+      </div>
+
+      <div class="moves">
+        <p class="panel-title">Moves</p>
+        <table><tbody id="movelist"></tbody></table>
+      </div>
+    </aside>
+  </div>
+
+  <footer>
+    <a href="https://github.com/mobiyous65/chesshub">Source on GitHub</a> · MIT licensed
+  </footer>
+</main>
+
+<script type="module">
+import { createState, generateLegalMoves, makeMove, moveToSan, gameStatus, isInCheck, colorOf } from './src/chess.js';
+import { chooseMove } from './src/ai.js';
+
+const GLYPHS = {
+  K: '\u265A', Q: '\u265B', R: '\u265C', B: '\u265D', N: '\u265E', P: '\u265F',
+};
+
+const boardEl = document.getElementById('board');
+const statusEl = document.getElementById('status');
+const hintEl = document.getElementById('hint');
+const movesEl = document.getElementById('movelist');
+const promoEl = document.getElementById('promo');
+const promoOpts = document.getElementById('promo-opts');
+
+let state = createState();
+let legal = generateLegalMoves(state);
+let selected = null;
+let flipped = false;
+let sanList = [];
+let lastMove = null;
+let busy = false;
+
+const HUMAN = 'w';
+
+function squares() {
+  const order = [];
+  for (let i = 0; i < 64; i++) order.push(flipped ? 63 - i : i);
+  return order;
+}
+
+function render() {
+  boardEl.innerHTML = '';
+  const targets = selected !== null
+    ? legal.filter((m) => m.from === selected).map((m) => m.to)
+    : [];
+
+  for (const i of squares()) {
+    const sq = document.createElement('div');
+    const r = Math.floor(i / 8);
+    const c = i % 8;
+    sq.className = 'sq ' + ((r + c) % 2 === 0 ? 'light' : 'dark');
+    sq.dataset.index = String(i);
+    if (selected === i) sq.classList.add('sel');
+    if (lastMove && (lastMove.from === i || lastMove.to === i)) sq.classList.add('last');
+
+    const piece = state.board[i];
+    if (piece) {
+      const span = document.createElement('span');
+      span.className = 'piece ' + colorOf(piece);
+      span.textContent = GLYPHS[piece.toUpperCase()];
+      sq.appendChild(span);
+    }
+    if (targets.includes(i) && i !== selected) {
+      const dot = document.createElement('span');
+      dot.className = piece ? 'ring' : 'dot';
+      sq.appendChild(dot);
+    }
+
+    if (flipped ? r === 0 : r === 7) {
+      const f = document.createElement('span');
+      f.className = 'coord file';
+      f.textContent = 'abcdefgh'[c];
+      sq.appendChild(f);
+    }
+    if (flipped ? c === 7 : c === 0) {
+      const rk = document.createElement('span');
+      rk.className = 'coord rank';
+      rk.textContent = String(8 - r);
+      sq.appendChild(rk);
+    }
+    boardEl.appendChild(sq);
+  }
+
+  const status = gameStatus(state);
+  if (status.over) {
+    statusEl.textContent = status.reason === 'checkmate'
+      ? (state.turn === 'w' ? 'Checkmate — Black wins' : 'Checkmate — White wins')
+      : 'Draw — ' + status.reason;
+    statusEl.classList.remove('check');
+  } else {
+    const side = state.turn === 'w' ? 'White' : 'Black';
+    statusEl.textContent = (isInCheck(state) ? 'Check — ' : '') + side + ' to move';
+    statusEl.classList.toggle('check', isInCheck(state));
+  }
+  document.getElementById('undo').disabled = state.history.length === 0 || busy;
+
+  let rows = '';
+  for (let i = 0; i < sanList.length; i += 2) {
+    rows += `<tr><td class="n">${i / 2 + 1}.</td><td>${sanList[i]}</td><td>${sanList[i + 1] || ''}</td></tr>`;
+  }
+  movesEl.innerHTML = rows;
+}
+
+function play(move) {
+  sanList.push(moveToSan(state, move));
+  state = makeMove(state, move);
+  legal = generateLegalMoves(state);
+  selected = null;
+  lastMove = move;
+  render();
+  maybeEngine();
+}
+
+function maybeEngine() {
+  const status = gameStatus(state);
+  if (status.over) return;
+  if (state.turn === HUMAN) return;
+
+  busy = true;
+  hintEl.textContent = 'Engine is thinking…';
+  setTimeout(() => {
+    const depth = Number(document.getElementById('level').value);
+    const move = chooseMove(state, depth);
+    busy = false;
+    if (!move) { render(); return; }
+    hintEl.textContent = '';
+    play(move);
+  }, 60);
+}
+
+async function askPromotion(from, options) {
+  const color = colorOf(state.board[from]);
+  promoOpts.innerHTML = '';
+  return new Promise((resolve) => {
+    for (const opt of options) {
+      const btn = document.createElement('button');
+      btn.textContent = GLYPHS[opt.promo.toUpperCase()];
+      btn.className = 'piece ' + color;
+      btn.onclick = () => { promoEl.classList.remove('open'); resolve(opt); };
+      promoOpts.appendChild(btn);
+    }
+    promoEl.classList.add('open');
+  });
+}
+
+boardEl.addEventListener('click', async (event) => {
+  if (busy) return;
+  const cell = event.target.closest('.sq');
+  if (!cell) return;
+  const index = Number(cell.dataset.index);
+  const status = gameStatus(state);
+  if (status.over) return;
+
+  const piece = state.board[index];
+  if (selected !== null) {
+    const candidates = legal.filter((m) => m.from === selected && m.to === index);
+    if (candidates.length) {
+      let move = candidates[0];
+      if (candidates.length > 1) move = await askPromotion(selected, candidates);
+      play(move);
+      return;
+    }
+  }
+
+  if (piece && colorOf(piece) === state.turn) {
+    selected = index;
+    hintEl.textContent = '';
+    render();
+  } else {
+    selected = null;
+    render();
+  }
+});
+
+document.getElementById('new').onclick = () => {
+  state = createState();
+  legal = generateLegalMoves(state);
+  selected = null;
+  sanList = [];
+  lastMove = null;
+  busy = false;
+  promoEl.classList.remove('open');
+  hintEl.textContent = 'Click a piece, then a highlighted square.';
+  render();
+};
+
+document.getElementById('undo').onclick = () => {
+  if (busy || !state.history.length) return;
+  // Step back to the human's turn.
+  let guard = 0;
+  while (state.history.length && guard++ < 12) {
+    const prev = state.history[state.history.length - 1].state;
+    state = prev;
+    sanList.pop();
+    if (state.turn === HUMAN) break;
+  }
+  legal = generateLegalMoves(state);
+  selected = null;
+  lastMove = state.history.length ? state.history[state.history.length - 1].move : null;
+  render();
+};
+
+document.getElementById('flip').onclick = () => {
+  flipped = !flipped;
+  render();
+};
+
+render();
+if (state.turn !== HUMAN) maybeEngine();
+</script>
+</body>
+</html>
